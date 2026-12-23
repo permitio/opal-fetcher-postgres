@@ -66,7 +66,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version-file: .github/scripts/package.json
+          node-version-file: package.json
           package-manager-cache: false
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
@@ -74,16 +74,14 @@ jobs:
           npm_config_ignore_scripts: 'true'
         with:
           run_install: false
-          package_json_file: .github/scripts/package.json
       - name: Check the lockfile for advisories
         run: |
           set -euo pipefail
           status=0
           report="${RUNNER_TEMP}/audit.json"
-          cd .github/scripts
           pnpm audit --audit-level=low --json >"${report}" || status=$?
           scan=0
-          node pnpm-audit.ts "${report}" "${status}" || scan=$?
+          node .github/scripts/pnpm-audit.ts "${report}" "${status}" || scan=$?
           if ((scan > 1)); then exit "${scan}"; fi
       - name: Save the dependency report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -141,7 +139,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version-file: .github/scripts/package.json
+          node-version-file: package.json
           package-manager-cache: false
       - name: Download the Trivy report
         id: trivy

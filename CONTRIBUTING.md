@@ -20,11 +20,10 @@ uv build --no-sources
 When changing the provider or container setup, run the [Compose example](README.md#run-the-example)
 and verify the data in OPA. The example uses a local database with synthetic data.
 
-For workflow changes, use the Node.js and pnpm versions in [.github/scripts/package.json][tools].
+For workflow changes, use the Node.js and pnpm versions in [package.json][tools].
 The tests also use Git, Bash and jq.
 
 ```sh
-cd .github/scripts
 pnpm audit --audit-level=moderate
 pnpm install --frozen-lockfile --ignore-scripts
 pnpm run check
@@ -37,5 +36,5 @@ Maintainers update the version in `pyproject.toml`, run the checks above and ins
 and source archive in `dist/` before publishing to [PyPI][pypi]. Publication is a separate
 maintainer operation. Merging a pull request does not publish a release.
 
-[tools]: .github/scripts/package.json
+[tools]: package.json
 [pypi]: https://pypi.org/project/opal-fetcher-postgres/

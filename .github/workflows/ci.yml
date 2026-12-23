@@ -115,9 +115,6 @@ jobs:
 
   tools:
     name: Notification and workflow tests
-    defaults:
-      run:
-        working-directory: .github/scripts
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -126,20 +123,19 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version-file: .github/scripts/package.json
+          node-version-file: package.json
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         env:
           npm_config_ignore_scripts: 'true'
         with:
-          package_json_file: .github/scripts/package.json
           run_install: false
       - name: Check CI dependencies for advisories
         run: |
           status=0
           pnpm audit --audit-level=low --json \
             >"$RUNNER_TEMP/pnpm.json" || status=$?
-          node pnpm-audit.ts "$RUNNER_TEMP/pnpm.json" "$status"
+          node .github/scripts/pnpm-audit.ts "$RUNNER_TEMP/pnpm.json" "$status"
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm run check
       - run: pnpm run test
