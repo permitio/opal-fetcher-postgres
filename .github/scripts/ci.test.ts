@@ -123,7 +123,7 @@ test('notifications are restricted to the upstream default branch', () => {
   }
 });
 
-test('a cancelled gate reports its run, rejects unsafe webhooks and fails on refusal', (context) => {
+test('gate alerts reject unsafe webhooks and report a refused post', (context) => {
   const script = ci.jobs.alert.steps[0]?.run;
   assert.ok(script);
   const directory = mkdtempSync(join(tmpdir(), 'gate-alert-'));
