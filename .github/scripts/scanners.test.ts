@@ -106,7 +106,7 @@ test('Trivy distinguishes findings and incomplete scans from clean runs', (conte
   const report = join(directory, 'trivy.json');
   const trees = [
     { Type: 'uv', Target: 'uv.lock', Packages: [{ Name: 'pytest' }, { Name: 'asyncpg' }] },
-    { Type: 'pnpm', Target: '.github/scripts/pnpm-lock.yaml', Packages: [{ Name: 'typescript' }] },
+    { Type: 'pnpm', Target: 'pnpm-lock.yaml', Packages: [{ Name: 'typescript' }] },
     ...['highest', 'lowest-direct'].map((name) => ({
       Type: 'pip',
       Target: `${name}/requirements.txt`,

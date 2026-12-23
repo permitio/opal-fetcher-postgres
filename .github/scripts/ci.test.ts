@@ -39,6 +39,25 @@ function workflow(name: string): Workflow {
 const ci = workflow('ci');
 const security = workflow('security');
 
+test('Dependabot can update workflow tooling without changing the Node runtime major', () => {
+  const { updates } = parse(readFileSync('.github/dependabot.yml', 'utf8')) as {
+    updates: { 'package-ecosystem': string; directory: string; ignore?: unknown[] }[];
+  };
+  const npm = updates.find((entry) => entry['package-ecosystem'] === 'npm');
+  assert.equal(npm?.directory, '/');
+  assert.deepEqual(npm.ignore, [
+    { 'dependency-name': '@types/node', 'update-types': ['version-update:semver-major'] },
+  ]);
+  const manifest = JSON.parse(readFileSync('package.json', 'utf8')) as {
+    private: boolean;
+    engines: { node: string };
+    devDependencies: { '@types/node': string };
+  };
+  assert.equal(manifest.private, true);
+  const types = manifest.devDependencies['@types/node'];
+  assert.equal(types.split('.')[0], manifest.engines.node.split('.')[0]);
+});
+
 test('CI runs on all PRs and checks every job that can run on them', () => {
   assert.equal(ci.on.pull_request, null);
   assert.deepEqual(ci.on.push.branches, ['master']);
