@@ -68,15 +68,42 @@ You can also pass the entry in a data update through the OPAL publish API.
 }
 ```
 
-The provider returns an array of rows by default. Use `fetch_key` with a unique column such as
-`city_id` for an object indexed by that column. Set `fetch_one` to `true` to return just the first
-row, or an empty object when the query matches no rows. Select values that can be encoded as JSON.
+The provider returns an array of rows by default. Use `fetch_key` with a unique, non-null column
+such as `city_id` to index the rows by that column. Set `fetch_one` to `true` for the first row
+or an empty object when the query matches no rows. Select values that can be encoded as JSON.
 
 Use a dedicated database role with access only to the data the policy needs. The demo supplies
 the password through `PGPASSWORD` on the client. Keep credentials out of URLs and messages.
 The optional `connection_params` object can override connection details such as the database,
 user or host. Restrict who can publish updates because each entry specifies the destination
 database and SQL to run.
+
+## Decode PostgreSQL JSON
+
+By default, `json` and `jsonb` columns reach the policy as strings. To use nested fields
+directly, set `decode_json` to `true` in the data source entry's `config`. For example,
+replace the demo entry's `config` with this object.
+
+```json
+{
+  "fetcher": "PostgresFetchProvider",
+  "query": "SELECT json_build_object('name', city_name) AS city FROM city WHERE city_id = 1",
+  "fetch_one": true,
+  "decode_json": true
+}
+```
+
+The result is `{"city": {"name": "City 1"}}`. The provider decodes objects, arrays, numbers,
+booleans, strings and nulls. A `text` column stays a string even if it contains JSON.
+
+The provider returns `None` for both JSON `null` and SQL `NULL`. By default, OPAL 0.10.0
+omits fields with null values when writing to OPA. To keep these fields, set
+`OPAL_POLICY_STORE_KEEP_NULLS=true` on the OPAL client. This setting affects all data sources
+on that client.
+
+If `fetch_key` names a `json` or `jsonb` column, the outer key keeps the text PostgreSQL
+returned. The same field inside the row holds the decoded value. This preserves existing
+lookups even when the field contains an object or array.
 
 See the [provider code](src/opal_fetcher_postgres/provider.py), [OPAL project][opal],
 [contributor guide](CONTRIBUTING.md) and [security policy](SECURITY.md).
