@@ -1,12 +1,11 @@
-.PHONY: help
+.PHONY: check build publish
 
-.DEFAULT_GOAL := help
+check:
+	uv run --locked prek run --all-files
+	uv run --locked pytest -q
 
-# python packages (pypi)
-clean:
-	rm -rf *.egg-info build/ dist/
+build:
+	uv build --clear --no-sources
 
-publish:
-	$(MAKE) clean
-	python setup.py sdist bdist_wheel
-	python -m twine upload dist/*
+publish: build
+	uv publish

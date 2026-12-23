@@ -1,11 +1,70 @@
+minimum_prek_version: "0.5.4"
+update:
+  cooldown_days: 7
+  freeze: true
+
 repos:
--   repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v4.4.0
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # frozen: v6.0.0
     hooks:
-    -   id: end-of-file-fixer
-    -   id: trailing-whitespace
-    -   id: check-toml
--   repo: https://github.com/psf/black
-    rev: 23.1.0
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # frozen: v8.30.1
     hooks:
-    -   id: black
+      - id: gitleaks
+
+  - repo: local
+    hooks:
+      - id: uv-lock
+        name: Check the dependency lock
+        language: system
+        entry: uv lock --check
+        pass_filenames: false
+        always_run: true
+      - id: ruff
+        name: Lint Python
+        language: system
+        entry: uv run --locked ruff check
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: Check Python formatting
+        language: system
+        entry: uv run --locked ruff format --check
+        types_or: [python, pyi]
+      - id: ty
+        name: Check Python types
+        language: system
+        entry: uv run --locked ty check src tests
+        pass_filenames: false
+        always_run: true
+      - id: typos
+        name: Check spelling
+        language: system
+        entry: uv run --locked typos
+        types: [text]
+        exclude: '(^|/)(uv\.lock|pnpm-lock\.yaml)$'
+      - id: shellcheck
+        name: Lint shell scripts
+        language: system
+        entry: uv run --locked shellcheck
+        types: [shell]
+      - id: shfmt
+        name: Check shell formatting
+        language: system
+        entry: uv run --locked shfmt -i 2 -d
+        types: [shell]
+      - id: actionlint
+        name: Lint GitHub Actions
+        language: system
+        entry: uv run --locked actionlint
+        files: '^\.github/workflows/.*\.ya?ml$'
+      - id: zizmor
+        name: Check workflow security
+        language: system
+        entry: uv run --locked zizmor --offline
+        files: '^\.github/workflows/.*\.ya?ml$'

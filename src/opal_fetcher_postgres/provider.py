@@ -1,190 +1,119 @@
-"""
-Simple fetch provider for postgres db.
+# Copyright 2026 Permit.io, Ltd.
 
-This fetcher also serves as an example how to build custom OPAL Fetch Providers.
-"""
-from typing import Optional, List
+"""Fetch PostgreSQL records for OPAL in a read-only transaction."""
+
+from contextlib import AsyncExitStack
+from types import TracebackType  # noqa: TC003  # OPAL inspects signatures at runtime.
+from typing import ClassVar, Self, cast, override
 
 import asyncpg
-from asyncpg.transaction import Transaction
-from asyncpg.exceptions import DataError
-from pydantic import BaseModel, Field
-from tenacity import wait, stop, retry_unless_exception_type
-
-from opal_common.fetcher.fetch_provider import BaseFetchProvider
 from opal_common.fetcher.events import FetcherConfig, FetchEvent
-from opal_common.logger import logger
+from opal_common.fetcher.fetch_provider import BaseFetchProvider
+from pydantic import BaseModel, ConfigDict, Field
+from tenacity import retry_if_exception_type, stop_after_attempt, wait_random_exponential
+
+type Row = dict[str, object]
 
 
 class PostgresConnectionParams(BaseModel):
-    """
-    if one does not want to pass all postgres arguments in the dsn (in OPAL - the url is the dsn),
-    one can also use this dict to pass specific arguments.
-    """
+    """Optional overrides for the PostgreSQL connection URL."""
 
-    database: Optional[str] = Field(None, description="the database name")
-    user: Optional[str] = Field(None, description="user name used to authenticate")
-    password: Optional[str] = Field(None, description="password used to authenticate")
-    host: Optional[str] = Field(
-        None,
-        description="database host address (defaults to UNIX socket if not provided)",
-    )
-    port: Optional[str] = Field(
-        None, description="connection port number (defaults to 5432 if not provided)"
-    )
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    database: str | None = None
+    user: str | None = None
+    password: str | None = Field(default=None, repr=False)
+    host: str | None = None
+    port: str | int | None = None
 
 
 class PostgresFetcherConfig(FetcherConfig):
-    """
-    Config for PostgresFetchProvider, instance of `FetcherConfig`.
+    """Specify a query and optionally return one row or index rows by a column."""
 
-    When an OPAL client receives an update, it contains a list of `DataSourceEntry` objects.
-    Each `DataSourceEntry` has a `config` key - which is usually an instance of a subclass of `FetcherConfig`.
-
-    When writing a custom provider, you must:
-    - derive your class (inherit) from FetcherConfig
-    - override the `fetcher` key with your fetcher class name
-    - (optional): add any fields relevant to a data entry of your fetcher.
-        - In this example: since we pull data from PostgreSQL - we added a `query` key to hold the SQL query.
-    """
-
-    fetcher: str = "PostgresFetchProvider"
-    connection_params: Optional[PostgresConnectionParams] = Field(
-        None,
-        description="these params can override or complement parts of the dsn (connection string)",
-    )
-    query: str = Field(
-        ..., description="the query to run against postgres in order to fetch the data"
-    )
-    fetch_one: bool = Field(
-        False,
-        description="whether we fetch only one row from the results of the SELECT query",
-    )
-    fetch_key: str = Field(
-        None,
-        description="column name to use as key to transform the data to Object format rather than list/array",
-    )
+    fetcher: str | None = "PostgresFetchProvider"
+    connection_params: PostgresConnectionParams | None = Field(default=None, repr=False)
+    query: str = Field(min_length=1, repr=False)
+    fetch_one: bool = False
+    fetch_key: str | None = None
 
 
 class PostgresFetchEvent(FetchEvent):
-    """
-    A FetchEvent shape for the Postgres Fetch Provider.
-
-    When writing a custom provider, you must create a custom FetchEvent subclass, just like this class.
-    In your own class, you must set the value of the `fetcher` key to be your custom provider class name.
-    """
+    """An OPAL event with a validated PostgreSQL query."""
 
     fetcher: str = "PostgresFetchProvider"
-    config: PostgresFetcherConfig = None
+    url: str = Field(repr=False)
+    # OPAL expects each provider to replace the generic dictionary with a validated model.
+    config: PostgresFetcherConfig  # ty: ignore[incompatible-attribute-override]
 
 
 class PostgresFetchProvider(BaseFetchProvider):
-    """
-    An OPAL fetch provider for postgres.
+    """Fetch JSON-compatible data for an OPAL policy store."""
 
-    We fetch data from a postgres database by running a SELECT query,
-    transforming the results to json and dumping the results into the policy store.
-
-    When writing a custom provider, you must:
-    - derive your provider class (inherit) from BaseFetchProvider
-    - create a custom config class, as shown above, that derives from FetcherConfig
-    - create a custom event class, as shown above, that derives from FetchEvent
-
-    At minimum, your custom provider class must implement:
-    - __init__() - and call super().__init__(event)
-    - parse_event() - this method gets a `FetchEvent` object and must transform this object to *your own custom event class*.
-        - Notice that `FetchEvent` is the base class
-        - Notice that `PostgresFetchEvent` is the custom event class
-    - _fetch_() - your custom fetch method, can use the data from your event
-    and config to figure out *what and how to fetch* and actually do it.
-    - _process_() - if your fetched data requires some processing, you should do it here.
-        - The return type from this method must be json-able, i.e: can be serialized to json.
-
-    You may need to implement:
-    - __aenter__() - if your provider has state that needs to be cleaned up,
-    (i.e: http session, postgres connection, etc) the state may be initialized in this method.
-    - __aexit__() - if you initialized stateful objects (i.e: acquired resources) in your __aenter__, you must release them in __aexit__
-    """
-
-    RETRY_CONFIG = {
-        "wait": wait.wait_random_exponential(),
-        "stop": stop.stop_after_attempt(10),
-        "retry": retry_unless_exception_type(
-            DataError
-        ),  # query error (i.e: invalid table, etc)
+    RETRY_CONFIG: ClassVar = {
+        "wait": wait_random_exponential(),
+        "stop": stop_after_attempt(10),
+        # PostgreSQL rejects subsequent queries once a statement aborts the transaction.
+        "retry": retry_if_exception_type((TimeoutError, ConnectionError)),
         "reraise": True,
     }
 
-    def __init__(self, event: PostgresFetchEvent) -> None:
-        if event.config is None:
-            event.config = PostgresFetcherConfig()
-        super().__init__(event)
-        self._connection: Optional[asyncpg.Connection] = None
-        self._transaction: Optional[Transaction] = None
+    def __init__(self, event: FetchEvent) -> None:
+        """Validate the OPAL configuration before opening a database connection."""
+        super().__init__(event, retry_config=self.RETRY_CONFIG)
+        self._config = cast("PostgresFetchEvent", self._event).config
+        self._connection: asyncpg.Connection | None = None
+        self._resources = AsyncExitStack()
 
+    @override
     def parse_event(self, event: FetchEvent) -> PostgresFetchEvent:
-        return PostgresFetchEvent(**event.dict(exclude={"config"}), config=event.config)
+        """Validate the generic OPAL event and retain its connection overrides."""
+        return PostgresFetchEvent.model_validate(dict(event))
 
-    async def __aenter__(self):
-        self._event: PostgresFetchEvent  # type casting
-
-        dsn: str = self._event.url
-        connection_params: dict = (
-            {}
-            if self._event.config.connection_params is None
-            else self._event.config.connection_params.dict(exclude_none=True)
-        )
-
-        # connect to the postgres database
-        self._connection: asyncpg.Connection = await asyncpg.connect(
-            dsn, **connection_params
-        )
-        # start a readonly transaction (we don't want OPAL client writing data due to security!)
-        self._transaction: Transaction = self._connection.transaction(readonly=True)
-        await self._transaction.__aenter__()
-
+    @override
+    async def __aenter__(self) -> Self:
+        """Start a read-only transaction, closing the connection if startup fails."""
+        if self._connection is not None:
+            message = "PostgresFetchProvider already has an open transaction"
+            raise RuntimeError(message)
+        params = self._config.connection_params
+        overrides = params.model_dump(exclude_none=True) if params else {}
+        async with AsyncExitStack() as resources:
+            connection = await asyncpg.connect(self._event.url, **overrides)
+            resources.push_async_callback(connection.close)
+            await resources.enter_async_context(connection.transaction(readonly=True))
+            self._resources = resources.pop_all()
+            self._connection = connection
         return self
 
-    async def __aexit__(self, exc_type=None, exc_val=None, tb=None):
-        # End the transaction
-        if self._transaction is not None:
-            await self._transaction.__aexit__(exc_type, exc_val, tb)
-        # Close the connection
-        if self._connection is not None:
-            await self._connection.close()
+    @override
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_val: BaseException | None = None,
+        tb: TracebackType | None = None,
+    ) -> None:
+        """Commit or roll back, then close the connection even if cleanup fails."""
+        self._connection = None
+        await self._resources.__aexit__(exc_type, exc_val, tb)
 
-    async def _fetch_(self):
-        self._event: PostgresFetchEvent  # type casting
+    @override
+    async def _fetch_(self) -> list[asyncpg.Record]:
+        if self._connection is None:
+            message = "Use PostgresFetchProvider in an async with block before fetching"
+            raise RuntimeError(message)
+        config = self._config
+        if config.fetch_one:
+            row = await self._connection.fetchrow(config.query)
+            return [] if row is None else [row]
+        # asyncpg does not annotate the result of Connection.fetch.
+        return cast("list[asyncpg.Record]", await self._connection.fetch(config.query))
 
-        if self._event.config is None:
-            logger.warning(
-                "incomplete fetcher config: postgres data entries require a query to specify what data to fetch!"
-            )
-            return
-
-        logger.debug(f"{self.__class__.__name__} fetching from {self._url}")
-
-        if self._event.config.fetch_one:
-            row = await self._connection.fetchrow(self._event.config.query)
-            return [row]
-        else:
-            return await self._connection.fetch(self._event.config.query)
-
-    async def _process_(self, records: List[asyncpg.Record]):
-        self._event: PostgresFetchEvent  # type casting
-
-        # when fetch_one is true, we want to return a dict (and not a list)
-        if self._event.config.fetch_one:
-            if records and len(records) > 0:
-                # we transform the asyncpg record to a dict that we can be later serialized to json
-                return dict(records[0])
-            else:
-                return {}
-        else:
-            if self._event.config.fetch_key is None:
-                # we transform the asyncpg records to a list-of-dicts that we can be later serialized to json
-                return [dict(record) for record in records]
-            else:
-                # we transform the asyncpg records to a dict-of-dicts that we can be later serialized to json
-                res_dct = map(lambda i: (records[i][self._event.config.fetch_key], dict(records[i])), range(len(records)))
-                return dict(res_dct)
+    @override
+    async def _process_(self, data: list[asyncpg.Record]) -> list[Row] | Row | dict[object, Row]:
+        config = self._config
+        if config.fetch_one:
+            result: Row = dict(data[0]) if data else {}
+            return result
+        if config.fetch_key is not None:
+            return {row[config.fetch_key]: dict(row) for row in data}
+        return [dict(row) for row in data]
