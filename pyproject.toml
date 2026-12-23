@@ -1,38 +1,92 @@
 [build-system]
-requires = ["setuptools>=61.0", "setuptools_scm[toml]>=7.1"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build==0.13.17"]
+build-backend = "uv_build"
 
 [project]
-name = 'opal-fetcher-postgres'
-authors = [
-    { name="Asaf Cohen", email="asaf@permit.io" },
-]
-description="An OPAL fetch provider to bring authorization state from Postgres DB."
+name = "opal-fetcher-postgres"
+version = "0.0.4"
+authors = [{ name = "Permit.io, Ltd.", email = "support@permit.io" }]
+description = "An OPAL fetch provider to bring authorization state from Postgres DB."
 readme = "README.md"
-keywords = [ "Open Policy Agent", "OPA", "OPAL", "Open Policy Administration Layer", "Postgres", "Permit.io" ]
-requires-python = ">=3.7"
-license = {text = "Apache-2.0"}
+keywords = ["Open Policy Agent", "OPA", "OPAL", "Open Policy Administration Layer", "Postgres"]
+# OPAL 0.10.0 requires Python 3.14. Older releases cap ddtrace and Starlette below security fixes.
+requires-python = ">=3.14"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 classifiers = [
-    'Operating System :: OS Independent',
-    'License :: OSI Approved :: Apache Software License',
+    "Operating System :: OS Independent",
     "Topic :: Software Development :: Libraries :: Python Modules",
-    'Programming Language :: Python',
-    'Programming Language :: Python :: 3',
-    'Programming Language :: Python :: 3.7',
-    'Programming Language :: Python :: 3.8',
-    'Programming Language :: Python :: 3.9',
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
 ]
 dependencies = [
-    'opal-common>=0.1.11',
-    'asyncpg',
-    "pydantic",
-    'tenacity',
-    'click',
+    "asyncpg>=0.32.0",
+    "opal-common>=0.10.0",
+    "pydantic>=2.14.4",
+    "tenacity>=8.5.0",
 ]
-dynamic = ["version"]
 
 [project.urls]
-"Source" = "https://github.com/permitio/opal-fetcher-postgres"
+Source = "https://github.com/permitio/opal-fetcher-postgres"
 "Bug Tracker" = "https://github.com/permitio/opal-fetcher-postgres/issues"
 
-[tool.setuptools_scm]
+[dependency-groups]
+dev = [
+    "actionlint-py==1.7.12.25",
+    "prek==0.6.1",
+    "ruff==0.17.7",
+    "shellcheck-py==0.12.0.1",
+    "shfmt-py==4.3.0",
+    "ty==1.4.0",
+    "typos==1.53.0",
+    "zizmor==1.33.1",
+]
+test = [
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "pytest-timeout==2.4.0",
+]
+
+[tool.uv]
+required-version = ">=0.13.17"
+exclude-newer = "7 days"
+# Remove on 2026-12-30. OPAL 0.10.0 is the only release for Python 3.14+.
+exclude-newer-package = { opal-common = "2026-12-23T00:00:00Z" }
+default-groups = ["dev", "test"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+strict = true
+addopts = "--cov=opal_fetcher_postgres --cov-branch"
+filterwarnings = ["error"]
+timeout = 15
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "COM812", # Ruff's formatter manages trailing commas.
+    "ISC001", # Ruff's formatter manages adjacent string literals.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "S101", # pytest uses assertions to report failing values.
+    "INP001", # Test modules are not part of the published package.
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ty.rules]
+all = "error"
