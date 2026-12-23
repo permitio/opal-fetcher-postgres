@@ -1,81 +1,98 @@
-version: "3.8"
+# Local demo only. Bind host ports to loopback and use disposable credentials.
+x-postgres: &postgres
+  image: "postgres:19.0-alpine3.23@\
+    sha256:40ad7e457013448b5522c6c5d30dccb8248959c41adc0e56c1785be4293bbd67"
+  healthcheck:
+    # The temporary server that runs the seed scripts only accepts Unix socket connections.
+    test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+    interval: 5s
+    timeout: 3s
+    retries: 60
+
 services:
-  # When scaling the opal-server to multiple nodes and/or multiple workers, we use
-  # a *broadcast* channel to sync between all the instances of opal-server.
-  # Under the hood, this channel is implemented by encode/broadcaster (see link below).
-  # At the moment, the broadcast channel can be either: postgresdb, redis or kafka.
-  # The format of the broadcaster URI string (the one we pass to opal server as `OPAL_BROADCAST_URI`) is specified here:
-  # https://github.com/encode/broadcaster#available-backends
   broadcast_channel:
-    image: postgres:alpine
+    <<: *postgres
     environment:
-      - POSTGRES_DB=postgres
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=postgres
-  # example postgresdb with data that opal-client can pull and store in OPA cache
+      POSTGRES_PASSWORD: demo-only-broadcast
+
   example_db:
-    image: postgres
+    <<: *postgres
     restart: always
     environment:
-      - POSTGRES_DB=postgres
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=postgres
+      POSTGRES_PASSWORD: demo-only-admin
     logging:
       options:
         max-size: 10m
         max-file: "3"
     ports:
-      - '5438:5432'
+      - "127.0.0.1:5438:5432"
     volumes:
-      # copy the sql script to create tables
-      - ./sql/create_tables.sql:/docker-entrypoint-initdb.d/create_tables.sql
-      # copy the sql script to fill tables
-      - ./sql/fill_tables.sql:/docker-entrypoint-initdb.d/fill_tables.sql
+      - ./sql/create_tables.sql:/docker-entrypoint-initdb.d/create_tables.sql:ro
+      - ./sql/fill_tables.sql:/docker-entrypoint-initdb.d/fill_tables.sql:ro
+      - ./sql/read_city.sql:/docker-entrypoint-initdb.d/read_city.sql:ro
+
   opal_server:
-    # by default we run opal-server from latest official image
-    image: permitio/opal-server:latest
+    image: "permitio/opal-server:0.10.0@\
+      sha256:277553622adf3c5667242d0bff4d0f2a5a3bbc4d7723dbae541538d78df1e7bb"
     environment:
-      # the broadcast backbone uri used by opal server workers (see comments above for: broadcast_channel)
-      - OPAL_BROADCAST_URI=postgres://postgres:postgres@broadcast_channel:5432/postgres
-      # number of uvicorn workers to run inside the opal-server container
-      - UVICORN_NUM_WORKERS=4
-      # the git repo hosting our policy
-      # - if this repo is not public, you can pass an ssh key via `OPAL_POLICY_REPO_SSH_KEY`)
-      # - the repo we pass in this example is *public* and acts as an example repo with dummy rego policy
-      # - for more info, see: https://github.com/permitio/opal/blob/master/docs/HOWTO/track_a_git_repo.md
-      - OPAL_POLICY_REPO_URL=https://github.com/permitio/opal-example-policy-repo
-      # in this example we will use a polling interval of 30 seconds to check for new policy updates (git commits affecting the rego policy).
-      # however, it is better to utilize a git *webhook* to trigger the server to check for changes only when the repo has new commits.
-      # for more info see: https://github.com/permitio/opal/blob/master/docs/HOWTO/track_a_git_repo.md
-      - OPAL_POLICY_REPO_POLLING_INTERVAL=30
-      # configures from where the opal client should initially fetch data (when it first goes up, after disconnection, etc).
-      # the data sources represents from where the opal clients should get a "complete picture" of the data they need.
-      # after the initial sources are fetched, the client will subscribe only to update notifications sent by the server.
-      # Add "fetch_key":"city_id" to get an object with keys of city_id, rather than a list
-      - OPAL_DATA_CONFIG_SOURCES={"config":{"entries":[{"url":"postgresql://postgres@example_db:5432/postgres","config":{"fetcher":"PostgresFetchProvider","query":"SELECT * from city;","connection_params":{"password":"postgres"}},"topics":["policy_data"],"dst_path":"cities"}]}}
+      OPAL_AUTH_DISABLED: "true"
+      OPAL_WS_ALLOWED_ORIGINS: http://127.0.0.1:7002
+      OPAL_ALLOWED_ORIGINS: http://127.0.0.1:7002
+      DD_TRACE_ENABLED: "false"
+      OPAL_BROADCAST_URI: postgres://postgres:demo-only-broadcast@broadcast_channel:5432/postgres
+      UVICORN_NUM_WORKERS: "4"
+      OPAL_POLICY_REPO_URL: https://github.com/permitio/opal-example-policy-repo
+      OPAL_POLICY_REPO_POLLING_INTERVAL: "30"
+      OPAL_DATA_CONFIG_SOURCES: >-
+        {"config":{"entries":[{
+          "url":"postgresql://city_reader@example_db:5432/postgres",
+          "config":{"fetcher":"PostgresFetchProvider","query":"SELECT * FROM city"},
+          "topics":["policy_data"],
+          "dst_path":"cities"
+        }]}}
     ports:
-      # exposes opal server on the host machine, you can access the server at: http://localhost:7002
-      - "7002:7002"
+      - "127.0.0.1:7002:7002"
     depends_on:
-      - broadcast_channel
+      broadcast_channel:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen("http://127.0.0.1:7002/healthcheck")
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   opal_client:
-    # by default we run opal-client from latest official image
     build:
       context: .
     environment:
-      - OPAL_SERVER_URL=http://opal_server:7002
-      - OPAL_FETCH_PROVIDER_MODULES=opal_common.fetcher.providers,opal_fetcher_postgres.provider
-      - OPAL_INLINE_OPA_LOG_FORMAT=http
+      OPAL_AUTH_DISABLED: "true"
+      OPAL_SERVER_URL: http://opal_server:7002
+      OPAL_FETCH_PROVIDER_MODULES: opal_common.fetcher.providers,opal_fetcher_postgres.provider
+      # Listen inside the container so Docker can publish OPA on the host loopback interface.
+      OPAL_INLINE_OPA_CONFIG: '{"addr":"0.0.0.0:8181"}'
+      OPAL_INLINE_OPA_LOG_FORMAT: http
+      PGPASSWORD: demo-only-reader
     ports:
-      # exposes opal client on the host machine, you can access the client at: http://localhost:7000
-      - "7766:7000"
-      # exposes the OPA agent (being run by OPAL) on the host machine
-      # you can access the OPA api that you know and love at: http://localhost:8181
-      # OPA api docs are at: https://www.openpolicyagent.org/docs/latest/rest-api/
-      - "8181:8181"
+      - "127.0.0.1:7766:7000"
+      - "127.0.0.1:8181:8181"
     depends_on:
-      - opal_server
-      - example_db
-    # this command is not necessary when deploying OPAL for real, it is simply a trick for dev environments
-    # to make sure that opal-server is already up before starting the client.
-    command: sh -c "wait-for-it --service opal_server:7002 --service example_db:5432 --timeout 60 -- /start.sh"
+      opal_server:
+        condition: service_healthy
+      example_db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json, urllib.request;
+          response = urllib.request.urlopen("http://127.0.0.1:8181/v1/data/cities");
+          raise SystemExit(not json.load(response).get("result"))
+      interval: 5s
+      timeout: 3s
+      retries: 24
