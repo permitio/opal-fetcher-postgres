@@ -1,0 +1,246 @@
+name: Validate
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash --noprofile --norc -euo pipefail {0}
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  quality:
+    name: Workflow hardening and code quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run zizmor with online audits
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          inputs: .github/workflows
+          version: '1.33.1'
+          online-audits: true
+          advanced-security: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.17'
+          require-checksums: true
+          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
+          enable-cache: false
+      - run: uv sync --locked
+      - run: uv run --locked prek run --all-files --show-diff-on-failure
+
+  tests:
+    name: Python ${{ matrix.python }} (${{ matrix.resolution }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.14', '3.15']
+        resolution: [lowest-direct, highest]
+        include:
+          - python: '3.14'
+            resolution: locked
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.17'
+          require-checksums: true
+          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
+          enable-cache: false
+      - name: Install locked test dependencies
+        if: matrix.resolution == 'locked'
+        run: uv sync --locked --no-dev --group test
+      - name: Install the package with the published dependency ranges
+        if: matrix.resolution != 'locked'
+        env:
+          RESOLUTION: ${{ matrix.resolution }}
+        run: |
+          uv venv
+          uv pip compile --quiet --no-sources --exclude-newer false \
+            --resolution "$RESOLUTION" --python-version "$UV_PYTHON" \
+            pyproject.toml -o "$RUNNER_TEMP/requirements.txt"
+          uv pip install --no-sources --exclude-newer false --group test \
+            -c "$RUNNER_TEMP/requirements.txt" .
+      - name: Require a nonempty test suite with no skips
+        run: |
+          .venv/bin/python -m pytest -q --junitxml="$RUNNER_TEMP/tests.xml"
+          .venv/bin/python -I - "$RUNNER_TEMP/tests.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          if not cases or any(case.find("skipped") is not None for case in cases):
+              raise SystemExit("Expected a nonempty test suite with no skips")
+          PY
+
+  package:
+    name: Build and install the wheel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.17'
+          require-checksums: true
+          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
+          enable-cache: false
+      - run: uv build --no-sources
+      - name: Load the provider from the wheel in a fresh environment
+        run: |
+          uv venv
+          uv pip install --no-sources dist/*.whl
+          uv pip check
+          .venv/bin/python -I -c 'from opal_fetcher_postgres.provider import PostgresFetchProvider'
+
+  tools:
+    name: Notification and workflow tests
+    defaults:
+      run:
+        working-directory: .github/scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .github/scripts/package.json
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        env:
+          npm_config_ignore_scripts: 'true'
+        with:
+          package_json_file: .github/scripts/package.json
+          run_install: false
+      - name: Check CI dependencies for advisories
+        run: |
+          status=0
+          pnpm audit --audit-level=low --json \
+            >"$RUNNER_TEMP/pnpm.json" || status=$?
+          node pnpm-audit.ts "$RUNNER_TEMP/pnpm.json" "$status"
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run check
+      - run: pnpm run test
+
+  trivy:
+    name: Scan consumer dependencies and lockfiles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.17'
+          require-checksums: true
+          checksum: aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
+          enable-cache: false
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with:
+          version: v0.77.0
+          cache: false
+      - run: bash .github/scripts/trivy.sh "$RUNNER_TEMP/trivy.json"
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: on-failure
+
+  secret-scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash .github/scripts/install-gitleaks.sh
+      - name: Check every commit in the event
+        env:
+          SCAN_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          SCAN_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash .github/scripts/scan-commits.sh
+
+  gate:
+    name: CI
+    needs: [quality, tests, package, tools, trivy, dependency-review, secret-scan]
+    if: always()
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every relevant check to pass
+        env:
+          JOBS: ${{ toJSON(needs) }}
+        run: |
+          jq -e --arg event "$GITHUB_EVENT_NAME" '
+            length > 0 and all(to_entries[];
+              if .key == "dependency-review" and $event == "push"
+              then .value.result == "skipped" else .value.result == "success" end)
+          ' <<< "$JOBS"
+
+  alert:
+    needs: gate
+    if: >-
+      always() && needs.gate.result != 'success' && github.event_name == 'push' &&
+      github.repository == 'permitio/opal-fetcher-postgres'
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Alert on a master branch failure
+        env:
+          WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          RESULT: ${{ needs.gate.result }}
+        run: |
+          set -euo pipefail
+          if [[ -z $WEBHOOK ]]; then
+            echo '::error::PERMITIO_RND_SLACK_WEBHOOK_URL is not configured.'
+            exit 1
+          fi
+          if ! [[ $WEBHOOK =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
+            echo '::error::Invalid R&D webhook URL.'
+            exit 1
+          fi
+          case "$RESULT" in
+            failure) ended="failed" ;;
+            cancelled) ended="was cancelled" ;;
+            *) ended="did not run" ;;
+          esac
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          jq -n --arg repo "$GITHUB_REPOSITORY" --arg ended "$ended" --arg url "$url" \
+            '{text: ":rotating_light: \($repo) CI \($ended) on master. <\($url)|View run>"}' |
+            curl --fail --silent --show-error --max-time 10 --proto '=https' \
+              --header 'Content-Type: application/json' --data-binary @- \
+              --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null
