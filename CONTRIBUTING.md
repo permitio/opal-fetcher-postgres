@@ -30,6 +30,18 @@ pnpm run check
 pnpm run test
 ```
 
+### Slack messages
+
+The [`slack-notify`][slack-notify] action posts a failed CI run on `master` to the R&D channel
+and the weekly security scan to the security channel. A clean scan posts nothing. To change a
+message, edit the `config` of its step in `ci.yml` or `security.yml`. The action's README lists
+the keys.
+
+To try a message, set `dry-run: true` on the step. The action then posts nothing, fails if the
+configuration is wrong, and sets the message as its output `payload`. Both jobs run only on
+`master`, so also change their `if` on a test branch. Run logs are public. Do not print the
+message of the security scan.
+
 ## Releases
 
 Maintainers update the version in `pyproject.toml`, run the checks above and inspect the wheel
@@ -37,4 +49,5 @@ and source archive in `dist/` before publishing to [PyPI][pypi]. Publication is 
 maintainer operation. Merging a pull request does not publish a release.
 
 [tools]: package.json
+[slack-notify]: https://github.com/permitio/actions/tree/main/slack-notify
 [pypi]: https://pypi.org/project/opal-fetcher-postgres/

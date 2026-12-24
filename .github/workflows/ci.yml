@@ -216,27 +216,23 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Alert on a master branch failure
+        id: post
+        uses: permitio/actions/slack-notify@6b18f2be28883bd66ee2efdf44cdf98fa789cc4d # v1.0.0
+        with:
+          webhook-url: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
+          message: checks
+          needs: ${{ toJSON(needs) }}
+          config: |
+            { "title": "CI" }
+      # The action did not start. See the last step of security.yml.
+      - name: Post that the message was not posted
+        if: ${{ always() && steps.post.outputs.outcome == '' }}
         env:
           WEBHOOK: ${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}
-          RESULT: ${{ needs.gate.result }}
+          TEXT: ':rotating_light: ${{ github.repository }} CI did not pass on master.'
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          if [[ -z $WEBHOOK ]]; then
-            echo '::error::PERMITIO_RND_SLACK_WEBHOOK_URL is not configured.'
-            exit 1
-          fi
-          if ! [[ $WEBHOOK =~ ^https://hooks\.slack\.com/services/[A-Za-z0-9_/-]+$ ]]; then
-            echo '::error::Invalid R&D webhook URL.'
-            exit 1
-          fi
-          case "$RESULT" in
-            failure) ended="failed" ;;
-            cancelled) ended="was cancelled" ;;
-            *) ended="did not run" ;;
-          esac
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          jq -n --arg repo "$GITHUB_REPOSITORY" --arg ended "$ended" --arg url "$url" \
-            '{text: ":rotating_light: \($repo) CI \($ended) on master. <\($url)|View run>"}' |
-            curl --fail --silent --show-error --max-time 10 --proto '=https' \
+          jq -n --arg text "$TEXT <$RUN|View the run>" '{text: $text}' |
+            curl --fail --silent --show-error --proto '=https' --max-time 10 --retry 2 \
               --header 'Content-Type: application/json' --data-binary @- \
               --config <(printf 'url = "%s"\n' "$WEBHOOK") >/dev/null

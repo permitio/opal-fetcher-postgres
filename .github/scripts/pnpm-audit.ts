@@ -1,5 +1,4 @@
 import { readFile } from 'node:fs/promises';
-import { InputError } from '#ci/slack.ts';
 
 const severityOrder = ['critical', 'high', 'moderate', 'low', 'info'] as const;
 
@@ -7,6 +6,10 @@ export interface PnpmFinding {
   readonly severity: (typeof severityOrder)[number];
   readonly name: string;
   readonly id: string;
+}
+
+class InputError extends Error {
+  override readonly name = 'InputError';
 }
 
 function object(value: unknown): Record<string, unknown> {
