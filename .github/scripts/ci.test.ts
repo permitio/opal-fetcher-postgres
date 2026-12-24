@@ -7,9 +7,14 @@ import { test } from 'node:test';
 import { parse } from 'yaml';
 
 interface Step {
+  name?: string;
+  id?: string;
+  if?: string;
   uses?: string;
   run?: string;
+  env?: Record<string, string>;
   with?: Record<string, unknown>;
+  'continue-on-error'?: boolean;
 }
 
 interface Job {
@@ -17,7 +22,9 @@ interface Job {
   uses?: string;
   if?: string;
   needs: string | string[];
+  outputs?: Record<string, string>;
   permissions?: Record<string, string>;
+  'continue-on-error'?: boolean;
   'runs-on': string;
   'timeout-minutes': number;
   steps: Step[];
@@ -38,6 +45,25 @@ function workflow(name: string): Workflow {
 
 const ci = workflow('ci');
 const security = workflow('security');
+const posts = [
+  {
+    file: 'ci.yml',
+    job: ci.jobs.alert,
+    message: 'checks',
+    webhook: '${{ secrets.PERMITIO_RND_SLACK_WEBHOOK_URL }}',
+    text: ':rotating_light: permitio/opal-fetcher-postgres CI did not pass on master.',
+  },
+  {
+    file: 'security.yml',
+    job: security.jobs.notify,
+    message: 'security-scan',
+    webhook: '${{ secrets.PERMITIO_SECURITY_ALERTS_SLACK_WEBHOOK_URL }}',
+    text:
+      ':rotating_light: Security alert: the weekly security scan of ' +
+      'permitio/opal-fetcher-postgres could not post its results, ' +
+      "so nothing is known about this week's scan.",
+  },
+];
 
 test('Dependabot can update workflow tooling without changing the Node runtime major', () => {
   const { updates } = parse(readFileSync('.github/dependabot.yml', 'utf8')) as {
@@ -142,33 +168,101 @@ test('notifications are restricted to the upstream default branch', () => {
   }
 });
 
-test('gate alerts reject unsafe webhooks and report a refused post', (context) => {
-  const script = ci.jobs.alert.steps[0]?.run;
-  assert.ok(script);
-  const directory = mkdtempSync(join(tmpdir(), 'gate-alert-'));
-  context.after(() => rmSync(directory, { recursive: true }));
-  writeFileSync(
-    join(directory, 'curl'),
-    '#!/usr/bin/env bash\nset -euo pipefail\n' +
-      '[[ "$*" == *--fail* && "$*" != *hooks.slack.com* ]]\ncat >payload.json\nexit "$STATUS"\n',
-    { mode: 0o700 },
-  );
-  const env = {
-    PATH: `${directory}:${process.env['PATH']}`,
-    WEBHOOK: 'https://hooks.slack.com/services/T000/B000/planted',
-    GITHUB_SERVER_URL: 'https://github.com',
-    GITHUB_REPOSITORY: 'permitio/opal-fetcher-postgres',
-    GITHUB_RUN_ID: '42',
-    RESULT: 'cancelled',
-    STATUS: '0',
+for (const { file, job, message, webhook, text } of posts) {
+  const [post, fallback] = job.steps.slice(-2);
+  assert.ok(post && fallback);
+
+  test(`${file} posts with the pinned action, and only its last two steps read the webhook`, () => {
+    assert.match(post.uses ?? '', /^permitio\/actions\/slack-notify@[a-f0-9]{40}$/u);
+    assert.equal(post.id, 'post');
+    assert.equal(post.with?.['message'], message);
+    assert.equal(post.with?.['needs'], '${{ toJSON(needs) }}');
+    assert.equal(post.with?.['webhook-url'], webhook);
+    assert.equal(fallback.env?.['WEBHOOK'], webhook);
+    assert.doesNotMatch(JSON.stringify(job.steps.slice(0, -2)), /secrets\./u);
+    assert.equal(fallback.if, "${{ always() && steps.post.outputs.outcome == '' }}");
+    // A message that was not posted fails the run, and a dry run posts nothing.
+    for (const part of [job, post, fallback]) assert.equal(part['continue-on-error'], undefined);
+    assert.equal(post.with?.['if-no-webhook'], undefined);
+    assert.equal(post.with?.['dry-run'], undefined);
+  });
+
+  test(`${file} posts a fixed text when the action did not start`, (context) => {
+    const directory = mkdtempSync(join(tmpdir(), 'slack-fallback-'));
+    context.after(() => rmSync(directory, { recursive: true }));
+    writeFileSync(
+      join(directory, 'curl'),
+      '#!/usr/bin/env bash\nset -euo pipefail\n' +
+        '[[ "$*" == *--fail* && "$*" != *hooks.slack.com* ]] || exit 3\ncat >payload.json\n' +
+        'while [[ $1 != --config ]]; do shift; done\ncat "$2" >config\nexit "$STATUS"\n',
+      { mode: 0o700 },
+    );
+    // Nothing escapes the text, so these are all the values that it can hold.
+    const values: Record<string, string> = {
+      'github.server_url': 'https://github.com',
+      'github.repository': 'permitio/opal-fetcher-postgres',
+      'github.run_id': '42',
+    };
+    const fill = (value = '') =>
+      value.replaceAll(/\$\{\{ (.+?) \}\}/gu, (_match, name: string) => {
+        assert.ok(values[name], `${name} is not a value for this text`);
+        return values[name];
+      });
+    const url = 'https://hooks.slack.com/services/T000/B000/planted';
+    const script = fallback.run ?? '';
+    assert.doesNotMatch(script, /\$\{\{/u);
+    const run = (status: string) =>
+      spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          PATH: `${directory}:${process.env['PATH']}`,
+          WEBHOOK: url,
+          TEXT: fill(fallback.env?.['TEXT']),
+          RUN: fill(fallback.env?.['RUN']),
+          STATUS: status,
+        },
+      });
+    assert.equal(run('0').status, 0);
+    const link = '<https://github.com/permitio/opal-fetcher-postgres/actions/runs/42|View the run>';
+    const payload = readFileSync(join(directory, 'payload.json'), 'utf8');
+    assert.deepEqual(JSON.parse(payload), { text: `${text} ${link}` });
+    assert.equal(readFileSync(join(directory, 'config'), 'utf8'), `url = "${url}"\n`);
+    const refused = run('22');
+    assert.equal(refused.status, 22);
+    assert.doesNotMatch(refused.stdout + refused.stderr, /planted/u);
+  });
+}
+
+function inTemp(path: unknown): string {
+  return String(path).replace('${{ runner.temp }}', '');
+}
+
+test('the weekly message covers every scan and names what the workflow has', () => {
+  const { notify, ...scans } = security.jobs;
+  for (const step of notify.steps) assert.match(step.if ?? '', /^\$\{\{ always\(\)/u, step.name);
+  const post = notify.steps.at(-2);
+  assert.equal(post?.with?.['steps'], '${{ toJSON(steps) }}');
+  const { parts } = JSON.parse(String(post.with?.['config'])) as {
+    parts: { type: string; job?: string; step?: string; file?: string; count?: string }[];
   };
-  const run = (override: Record<string, string>) =>
-    spawnSync('bash', ['-c', script], { env: { ...env, ...override }, cwd: directory }).status;
-  assert.equal(run({}), 0);
-  const message = readFileSync(join(directory, 'payload.json'), 'utf8');
-  assert.match(message, /CI was cancelled on master.*actions\/runs\/42/u);
-  assert.doesNotMatch(message, /planted/u);
-  assert.notEqual(run({ WEBHOOK: 'https://example.invalid' }), 0);
-  assert.notEqual(run({ WEBHOOK: '' }), 0);
-  assert.notEqual(run({ STATUS: '22' }), 0);
+  assert.deepEqual(parts.flatMap(({ job }) => job ?? []).toSorted(), Object.keys(scans).toSorted());
+  const ids = notify.steps.map((step) => step.id);
+  for (const { step } of parts) assert.ok(step === undefined || ids.includes(step), step);
+
+  const reports = parts.filter(({ type }) => type === 'report');
+  assert.equal(reports.length, 2);
+  for (const { job = '', step, file } of reports) {
+    const upload = scans[job]?.steps.at(-1)?.with;
+    const download = notify.steps.find(({ id }) => id === step);
+    assert.equal(download?.['continue-on-error'], true);
+    assert.equal(download.with?.['name'], upload?.['name']);
+    assert.equal(
+      file,
+      `{env.RUNNER_TEMP}${inTemp(download.with?.['path'])}${inTemp(upload?.['path'])}`,
+    );
+  }
+  const history = parts.find(({ type }) => type === 'gitleaks');
+  assert.equal(history?.count, '{needs.gitleaks.outputs.findings}');
+  assert.ok(scans['gitleaks']?.outputs?.['findings']);
 });

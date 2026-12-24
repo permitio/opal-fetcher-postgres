@@ -120,7 +120,6 @@ dmypy.json
 .venv*/
 .ruff_cache/
 node_modules/
-slack-previews/
 
 # Credentials
 .env*

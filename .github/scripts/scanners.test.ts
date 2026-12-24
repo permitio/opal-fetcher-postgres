@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { parse } from 'yaml';
 
 function tools(context: TestContext, stubs: Record<string, string>) {
   const dir = mkdtempSync(join(tmpdir(), 'weekly-scan-'));
@@ -123,6 +124,16 @@ test('Trivy distinguishes findings and incomplete scans from clean runs', (conte
       },
     }).status;
   assert.equal(run(trees), 0);
+  // The weekly message refuses a report with other lockfiles than these.
+  const targets = Object.fromEntries(trees.map(({ Target: target, Type: type }) => [target, type]));
+  const { jobs } = parse(readFileSync('.github/workflows/security.yml', 'utf8')) as {
+    jobs: { notify: { steps: { id?: string; with?: { config?: string } }[] } };
+  };
+  const post = jobs.notify.steps.find(({ id }) => id === 'post');
+  const { parts } = JSON.parse(post?.with?.config ?? '') as {
+    parts: { format?: string; targets?: Record<string, string> }[];
+  };
+  assert.deepEqual(parts.find(({ format }) => format === 'trivy')?.targets, targets);
   assert.equal(run(trees, '2'), 2);
   assert.equal(run([]), 2);
   assert.equal(run(trees.slice(1)), 2);
